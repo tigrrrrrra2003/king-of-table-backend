@@ -1,41 +1,58 @@
-import hmac
-import hashlib
-import json
-from urllib.parse import parse_qs
-from fastapi import FastAPI, HTTPException, Request
+import os
+import uuid
+import shutil
+from fastapi import FastAPI, File, UploadFile, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
-
-# Токен бота
-BOT_TOKEN = "8774906651:AAEiapRlpcJyAOYcDOdk7sRiezCtylB7bYU"  # или ваш новый
-BOT_SECRET = hashlib.sha256(BOT_TOKEN.encode()).digest()
+import uvicorn
 
 app = FastAPI()
 
+# --- Настройки ---
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "admin123")
+# Путь к директории для хранения файлов внутри контейнера
+UPLOAD_DIR = "/app/uploaded_files"
+# Создаем директорию, если её нет
+os.makedirs(UPLOAD_DIR, exist_ok=True)
+LOGO_FILENAME = "club_logo.png"
+LOGO_PATH = os.path.join(UPLOAD_DIR, LOGO_FILENAME)
+
 class AuthData(BaseModel):
-    initData: str
+    password: str
 
-def verify_telegram_auth(init_data: str):
-    parsed = dict(parse_qs(init_data))
-    received_hash = parsed.pop('hash')[0]
-    data_check_string = '\n'.join([f"{k}={v[0]}" for k, v in sorted(parsed.items())])
-    expected_hash = hmac.new(BOT_SECRET, data_check_string.encode(), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(expected_hash, received_hash):
-        raise ValueError("Неверная подпись")
-    user_json = parsed.get('user', ['{}'])[0]
-    return json.loads(user_json)
+@app.get("/logo")
+async def get_logo():
+    """
+    Эндпоинт для получения текущего логотипа клуба.
+    """
+    if not os.path.exists(LOGO_PATH):
+        return {"detail": "Logo not found"}, 404
+    return FileResponse(LOGO_PATH)
 
-@app.get("/")
-async def root():
-    return {"status": "ok", "message": "KING of TABLE API is running"}
+@app.post("/upload-logo")
+async def upload_logo(file: UploadFile = File(...), password: str = None):
+    """
+    Эндпоинт для загрузки нового логотипа. Требует пароль администратора.
+    """
+    if password != ADMIN_PASSWORD:
+        raise HTTPException(status_code=403, detail="Invalid admin password")
+
+    # Валидация типа файла
+    if not file.content_type.startswith("image/"):
+        raise HTTPException(status_code=400, detail="Invalid file type. Only images are allowed.")
+
+    try:
+        # Сохраняем новый файл, перезаписывая старый
+        with open(LOGO_PATH, "wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+        return {"message": "Logo uploaded successfully"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"An internal error occurred: {str(e)}")
 
 @app.get("/health")
-async def health():
-    return {"status": "healthy"}
+async def health_check():
+    return {"status": "ok"}
 
-@app.post("/auth/telegram")
-async def auth_telegram(auth_data: AuthData, request: Request):
-    try:
-        user = verify_telegram_auth(auth_data.initData)
-        return {"ok": True, "user": user}
-    except Exception as e:
-        raise HTTPException(status_code=403, detail=str(e))
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", 8000))
+    uvicorn.run(app, host="0.0.0.0", port=port)
