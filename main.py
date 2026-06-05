@@ -1,58 +1,59 @@
 import os
-import uuid
 import shutil
-from fastapi import FastAPI, File, UploadFile, HTTPException
+from fastapi import FastAPI, File, UploadFile, HTTPException, Request
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from fastapi.middleware.cors import CORSMiddleware
 import uvicorn
 
 app = FastAPI()
 
-# --- Настройки ---
-ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "admin123")
-# Путь к директории для хранения файлов внутри контейнера
-UPLOAD_DIR = "/app/uploaded_files"
-# Создаем директорию, если её нет
-os.makedirs(UPLOAD_DIR, exist_ok=True)
-LOGO_FILENAME = "club_logo.png"
-LOGO_PATH = os.path.join(UPLOAD_DIR, LOGO_FILENAME)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
-class AuthData(BaseModel):
-    password: str
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "admin123")
+UPLOAD_DIR = "/app/uploaded_files"
+os.makedirs(UPLOAD_DIR, exist_ok=True)
+LOGO_PATH = os.path.join(UPLOAD_DIR, "club_logo.png")
+
+@app.get("/")
+async def root():
+    return {"status": "ok", "message": "KING of TABLE API is running"}
+
+@app.get("/health")
+async def health():
+    return {"status": "healthy"}
 
 @app.get("/logo")
 async def get_logo():
-    """
-    Эндпоинт для получения текущего логотипа клуба.
-    """
     if not os.path.exists(LOGO_PATH):
-        return {"detail": "Logo not found"}, 404
+        raise HTTPException(status_code=404, detail="Logo not found")
     return FileResponse(LOGO_PATH)
 
 @app.post("/upload-logo")
 async def upload_logo(file: UploadFile = File(...), password: str = None):
-    """
-    Эндпоинт для загрузки нового логотипа. Требует пароль администратора.
-    """
     if password != ADMIN_PASSWORD:
         raise HTTPException(status_code=403, detail="Invalid admin password")
-
-    # Валидация типа файла
     if not file.content_type.startswith("image/"):
-        raise HTTPException(status_code=400, detail="Invalid file type. Only images are allowed.")
+        raise HTTPException(status_code=400, detail="Invalid file type")
+    with open(LOGO_PATH, "wb") as buffer:
+        shutil.copyfileobj(file.file, buffer)
+    return {"message": "Logo uploaded successfully"}
 
+@app.post("/webhook")
+async def telegram_webhook(request: Request):
     try:
-        # Сохраняем новый файл, перезаписывая старый
-        with open(LOGO_PATH, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-        return {"message": "Logo uploaded successfully"}
+        update = await request.json()
+        print(f"Webhook received: {update}")
+        return {"status": "ok", "message": "Webhook received"}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"An internal error occurred: {str(e)}")
-
-@app.get("/health")
-async def health_check():
-    return {"status": "ok"}
+        print(f"Webhook error: {e}")
+        return {"status": "error", "message": str(e)}
 
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 8000))
+    port = int(os.environ.get("PORT", 8080))  # изменено на 8080
     uvicorn.run(app, host="0.0.0.0", port=port)
