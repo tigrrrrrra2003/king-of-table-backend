@@ -1,59 +1,70 @@
 import os
-import shutil
-from fastapi import FastAPI, File, UploadFile, HTTPException, Request
-from fastapi.responses import FileResponse
-from fastapi.middleware.cors import CORSMiddleware
-import uvicorn
-
-app = FastAPI()
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+import logging
+from telegram import Update
+from telegram.ext import (
+    Application,
+    CommandHandler,
+    MessageHandler,
+    filters,
+    ContextTypes,
 )
 
-ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "admin123")
-UPLOAD_DIR = "/app/uploaded_files"
-os.makedirs(UPLOAD_DIR, exist_ok=True)
-LOGO_PATH = os.path.join(UPLOAD_DIR, "club_logo.png")
+# Настройка логов
+logging.basicConfig(
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    level=logging.INFO,
+)
+logger = logging.getLogger(__name__)
 
-@app.get("/")
-async def root():
-    return {"status": "ok", "message": "KING of TABLE API is running"}
+# Переменные окружения (задай их в хостинге или в .env)
+TOKEN = os.getenv("BOT_TOKEN")                  # токен бота
+WEBHOOK_URL = os.getenv("WEBHOOK_URL", "")      # например: https://your.domain.com/webhook
+PORT = int(os.getenv("PORT", "8443"))           # порт для webhook (на многих хостингах 8443 или 5000)
 
-@app.get("/health")
-async def health():
-    return {"status": "healthy"}
 
-@app.get("/logo")
-async def get_logo():
-    if not os.path.exists(LOGO_PATH):
-        raise HTTPException(status_code=404, detail="Logo not found")
-    return FileResponse(LOGO_PATH)
+# --- Обработчики команд и сообщений ---
 
-@app.post("/upload-logo")
-async def upload_logo(file: UploadFile = File(...), password: str = None):
-    if password != ADMIN_PASSWORD:
-        raise HTTPException(status_code=403, detail="Invalid admin password")
-    if not file.content_type.startswith("image/"):
-        raise HTTPException(status_code=400, detail="Invalid file type")
-    with open(LOGO_PATH, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
-    return {"message": "Logo uploaded successfully"}
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Ответ на /start."""
+    await update.message.reply_text("Привет! Я бот, готов к работе 🚀")
 
-@app.post("/webhook")
-async def telegram_webhook(request: Request):
-    try:
-        update = await request.json()
-        print(f"Webhook received: {update}")
-        return {"status": "ok", "message": "Webhook received"}
-    except Exception as e:
-        print(f"Webhook error: {e}")
-        return {"status": "error", "message": str(e)}
+
+async def echo(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Повторяет любое текстовое сообщение."""
+    text = update.message.text
+    await update.message.reply_text(f"Ты написал: {text}")
+
+
+# --- Точка входа ---
+
+def main():
+    """Создаёт и запускает бота (polling или webhook в зависимости от наличия WEBHOOK_URL)."""
+    if not TOKEN:
+        logger.error("❌ Не задан BOT_TOKEN. Проверь переменные окружения.")
+        return
+
+    # Создаём приложение
+    app = Application.builder().token(TOKEN).build()
+
+    # Регистрируем обработчики
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, echo))
+
+    # Выбираем режим работы
+    if WEBHOOK_URL:
+        # --- Режим Webhook (для сервера/хостинга типа BotHost, Heroku и т.п.) ---
+        logger.info(f"Запуск в режиме webhook на {WEBHOOK_URL}:{PORT}")
+        app.run_webhook(
+            listen="0.0.0.0",
+            port=PORT,
+            webhook_url=f"{WEBHOOK_URL.rstrip('/')}/webhook",
+            drop_pending_updates=True,
+        )
+    else:
+        # --- Режим Polling (для локальной разработки) ---
+        logger.info("Запуск в режиме polling")
+        app.run_polling(drop_pending_updates=True)
+
 
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 8080))  # изменено на 8080
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    main()
